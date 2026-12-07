@@ -2663,6 +2663,8 @@ bool SessionImpl::removeTorrent(const TorrentID &id, const TorrentRemoveOption d
     qDebug("Deleting torrent with ID: %s", qUtf8Printable(torrentID.toString()));
     emit torrentAboutToBeRemoved(torrent);
 
+    m_pendingUpdatedTorrents.remove(torrent);
+
     if (const InfoHash infoHash = torrent->infoHash(); infoHash.isHybrid())
         m_hybridTorrentsByAltID.remove(TorrentID::fromSHA1Hash(infoHash.v1()));
 
@@ -5826,9 +5828,15 @@ void SessionImpl::handleTorrentContentFolderRenamingFailed(TorrentImpl *torrent,
     emit torrentContentFolderRenamingFailed(torrent, newFolderPath, oldFolderPath, renamedFiles, failedFileIndexes);
 }
 
-void SessionImpl::handleTorrentStorageMovingStateChanged(TorrentImpl *torrent)
+void SessionImpl::handleTorrentUpdated(TorrentImpl *torrent)
 {
-    emit torrentsUpdated({torrent});
+    // The torrent has changed something that is otherwise reported only by the regular
+    // status update. Such changes often come in batches (e.g. an action applied to all
+    // the selected torrents), so collect them and report all at once.
+    if (m_pendingUpdatedTorrents.isEmpty())
+        QMetaObject::invokeMethod(this, &SessionImpl::processPendingUpdatedTorrents, Qt::QueuedConnection);
+
+    m_pendingUpdatedTorrents.insert(torrent);
 }
 
 bool SessionImpl::addMoveTorrentStorageJob(TorrentImpl *torrent, const Path &newPath, const MoveStorageMode mode, const MoveStorageContext context)
@@ -5962,6 +5970,17 @@ void SessionImpl::processPendingFinishedTorrents()
     });
     if (!hasUnfinishedTorrents)
         emit allTorrentsFinished();
+}
+
+void SessionImpl::processPendingUpdatedTorrents()
+{
+    if (m_pendingUpdatedTorrents.isEmpty())
+        return;
+
+    const QList<Torrent *> updatedTorrents {m_pendingUpdatedTorrents.cbegin(), m_pendingUpdatedTorrents.cend()};
+    m_pendingUpdatedTorrents.clear();
+
+    emit torrentsUpdated(updatedTorrents);
 }
 
 void SessionImpl::storeCategories() const

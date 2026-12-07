@@ -458,6 +458,7 @@ void TorrentImpl::setComment(const QString &comment)
     {
         m_comment = comment;
         deferredRequestResumeData();
+        m_session->handleTorrentUpdated(this);
     }
 }
 
@@ -1073,6 +1074,7 @@ void TorrentImpl::setShareLimits(ShareLimits shareLimits)
         m_shareLimits = shareLimits;
         deferredRequestResumeData();
         m_session->handleTorrentShareLimitChanged(this);
+        m_session->handleTorrentUpdated(this);
     }
 }
 
@@ -1666,6 +1668,7 @@ void TorrentImpl::setName(const QString &name)
         m_name = name;
         deferredRequestResumeData();
         m_session->handleTorrentNameChanged(this);
+        m_session->handleTorrentUpdated(this);
     }
 }
 
@@ -1720,6 +1723,7 @@ void TorrentImpl::forceRecheck()
     // We have to force update the cached state, otherwise someone will be able to get
     // an incorrect one during the interval until the cached state is updated in a regular way.
     m_nativeStatus.state = lt::torrent_status::checking_resume_data;
+    m_nativeStatus.progress = 0;
     m_nativeStatus.pieces.clear_all();
     m_nativeStatus.num_pieces = 0;
     m_ltAddTorrentParams.have_pieces.clear();
@@ -1747,10 +1751,16 @@ void TorrentImpl::forceRecheck()
         start();
         m_stopCondition = StopCondition::FilesChecked;
     }
+
+    updateState();
+    m_session->handleTorrentUpdated(this);
 }
 
 void TorrentImpl::setSequentialDownload(const bool enable)
 {
+    if (enable == isSequentialDownload())
+        return;
+
     if (enable)
     {
         m_nativeHandle.set_flags(lt::torrent_flags::sequential_download);
@@ -1763,6 +1773,7 @@ void TorrentImpl::setSequentialDownload(const bool enable)
     }
 
     deferredRequestResumeData();
+    m_session->handleTorrentUpdated(this);
 }
 
 void TorrentImpl::setFirstLastPiecePriority(const bool enabled)
@@ -1778,6 +1789,7 @@ void TorrentImpl::setFirstLastPiecePriority(const bool enabled)
         .arg((enabled ? tr("On") : tr("Off")), name()));
 
     deferredRequestResumeData();
+    m_session->handleTorrentUpdated(this);
 }
 
 void TorrentImpl::applyFirstLastPiecePriority(const bool enabled)
@@ -2020,7 +2032,9 @@ void TorrentImpl::stop()
         m_stopCondition = StopCondition::None;
         m_isStopped = true;
         deferredRequestResumeData();
+        updateState();
         m_session->handleTorrentStopped(this);
+        m_session->handleTorrentUpdated(this);
     }
 
     if (m_maintenanceJob == MaintenanceJob::None)
@@ -2040,6 +2054,7 @@ void TorrentImpl::start(const TorrentOperatingMode mode)
         m_nativeHandle.unset_flags(lt::torrent_flags::upload_mode);
     }
 
+    const bool isOperatingModeChanged = (m_operatingMode != mode);
     m_operatingMode = mode;
 
     if (m_hasMissingFiles)
@@ -2055,7 +2070,14 @@ void TorrentImpl::start(const TorrentOperatingMode mode)
     {
         m_isStopped = false;
         deferredRequestResumeData();
+        updateState();
         m_session->handleTorrentStarted(this);
+        m_session->handleTorrentUpdated(this);
+    }
+    else if (isOperatingModeChanged)
+    {
+        updateState();
+        m_session->handleTorrentUpdated(this);
     }
 
     if (m_maintenanceJob == MaintenanceJob::None)
@@ -2092,7 +2114,7 @@ void TorrentImpl::moveStorage(const Path &newPath, const MoveStorageContext cont
         {
             m_storageIsMoving = true;
             updateState();
-            m_session->handleTorrentStorageMovingStateChanged(this);
+            m_session->handleTorrentUpdated(this);
         }
     }
 }
@@ -2115,6 +2137,7 @@ void TorrentImpl::handleStateUpdate(const lt::torrent_status &nativeStatus)
 void TorrentImpl::handleQueueingModeChanged()
 {
     updateState();
+    m_session->handleTorrentUpdated(this);
 }
 
 void TorrentImpl::handleMoveStorageJobFinished(const Path &path, const MoveStorageContext context, const bool hasOutstandingJob)
@@ -2132,7 +2155,7 @@ void TorrentImpl::handleMoveStorageJobFinished(const Path &path, const MoveStora
     if (!m_storageIsMoving)
     {
         updateState();
-        m_session->handleTorrentStorageMovingStateChanged(this);
+        m_session->handleTorrentUpdated(this);
 
         if (m_hasMissingFiles)
         {
@@ -2157,12 +2180,14 @@ void TorrentImpl::handleTorrentChecked()
         return;
     }
 
-    if (stopCondition() == StopCondition::FilesChecked)
-        stop();
-
     m_statusUpdatedTriggers.enqueue([this]()
     {
         qDebug("\"%s\" have just finished checking.", qUtf8Printable(name()));
+
+        // Stop the torrent only now, when its status is up to date, so that
+        // the state reported from stop() isn't derived from the outdated one.
+        if (stopCondition() == StopCondition::FilesChecked)
+            stop();
 
         if (!m_hasMissingFiles)
         {
@@ -2764,6 +2789,7 @@ void TorrentImpl::setUploadLimit(const int limit)
     m_uploadLimit = cleanValue;
     m_nativeHandle.set_upload_limit(m_uploadLimit);
     deferredRequestResumeData();
+    m_session->handleTorrentUpdated(this);
 }
 
 void TorrentImpl::setDownloadLimit(const int limit)
@@ -2775,6 +2801,7 @@ void TorrentImpl::setDownloadLimit(const int limit)
     m_downloadLimit = cleanValue;
     m_nativeHandle.set_download_limit(m_downloadLimit);
     deferredRequestResumeData();
+    m_session->handleTorrentUpdated(this);
 }
 
 void TorrentImpl::setSuperSeeding(const bool enable)
@@ -2783,11 +2810,18 @@ void TorrentImpl::setSuperSeeding(const bool enable)
         return;
 
     if (enable)
+    {
         m_nativeHandle.set_flags(lt::torrent_flags::super_seeding);
+        m_nativeStatus.flags |= lt::torrent_flags::super_seeding;  // prevent return cached value
+    }
     else
+    {
         m_nativeHandle.unset_flags(lt::torrent_flags::super_seeding);
+        m_nativeStatus.flags &= ~lt::torrent_flags::super_seeding;  // prevent return cached value
+    }
 
     deferredRequestResumeData();
+    m_session->handleTorrentUpdated(this);
 }
 
 void TorrentImpl::setDHTDisabled(const bool disable)
@@ -2796,11 +2830,18 @@ void TorrentImpl::setDHTDisabled(const bool disable)
         return;
 
     if (disable)
+    {
         m_nativeHandle.set_flags(lt::torrent_flags::disable_dht);
+        m_nativeStatus.flags |= lt::torrent_flags::disable_dht;  // prevent return cached value
+    }
     else
+    {
         m_nativeHandle.unset_flags(lt::torrent_flags::disable_dht);
+        m_nativeStatus.flags &= ~lt::torrent_flags::disable_dht;  // prevent return cached value
+    }
 
     deferredRequestResumeData();
+    m_session->handleTorrentUpdated(this);
 }
 
 void TorrentImpl::setPEXDisabled(const bool disable)
@@ -2809,11 +2850,18 @@ void TorrentImpl::setPEXDisabled(const bool disable)
         return;
 
     if (disable)
+    {
         m_nativeHandle.set_flags(lt::torrent_flags::disable_pex);
+        m_nativeStatus.flags |= lt::torrent_flags::disable_pex;  // prevent return cached value
+    }
     else
+    {
         m_nativeHandle.unset_flags(lt::torrent_flags::disable_pex);
+        m_nativeStatus.flags &= ~lt::torrent_flags::disable_pex;  // prevent return cached value
+    }
 
     deferredRequestResumeData();
+    m_session->handleTorrentUpdated(this);
 }
 
 void TorrentImpl::setLSDDisabled(const bool disable)
@@ -2822,11 +2870,18 @@ void TorrentImpl::setLSDDisabled(const bool disable)
         return;
 
     if (disable)
+    {
         m_nativeHandle.set_flags(lt::torrent_flags::disable_lsd);
+        m_nativeStatus.flags |= lt::torrent_flags::disable_lsd;  // prevent return cached value
+    }
     else
+    {
         m_nativeHandle.unset_flags(lt::torrent_flags::disable_lsd);
+        m_nativeStatus.flags &= ~lt::torrent_flags::disable_lsd;  // prevent return cached value
+    }
 
     deferredRequestResumeData();
+    m_session->handleTorrentUpdated(this);
 }
 
 void TorrentImpl::flushCache() const

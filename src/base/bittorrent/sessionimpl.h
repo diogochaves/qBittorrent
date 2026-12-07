@@ -507,7 +507,7 @@ namespace BitTorrent
                 , const Path &oldFolderPath, const QHash<int, Path> &renamedFiles);
         void handleTorrentContentFolderRenamingFailed(TorrentImpl *torrent, const Path &newFolderPath, const Path &oldFolderPath
                 , const QHash<int, Path> &renamedFiles, const QList<int> &failedFileIndexes);
-        void handleTorrentStorageMovingStateChanged(TorrentImpl *torrent);
+        void handleTorrentUpdated(TorrentImpl *torrent);
 
         bool addMoveTorrentStorageJob(TorrentImpl *torrent, const Path &newPath, MoveStorageMode mode, MoveStorageContext context);
 
@@ -661,6 +661,7 @@ namespace BitTorrent
         void moveTorrentStorage(const MoveStorageJob &job) const;
         void handleMoveTorrentStorageJobFinished(const Path &newPath);
         void processPendingFinishedTorrents();
+        void processPendingUpdatedTorrents();
 
         void loadCategories();
         void storeCategories() const;
@@ -914,6 +915,7 @@ namespace BitTorrent
         QElapsedTimer m_wakeupCheckTimestamp;
 
         QList<TorrentImpl *> m_pendingFinishedTorrents;
+        QSet<Torrent *> m_pendingUpdatedTorrents;
 
         FreeDiskSpaceChecker *m_freeDiskSpaceChecker = nullptr;
         QTimer *m_freeDiskSpaceCheckingTimer = nullptr;
